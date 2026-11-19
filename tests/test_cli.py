@@ -154,3 +154,50 @@ def test_history_write_failure_does_not_lose_the_other_sites(env, monkeypatch):
     monkeypatch.setattr(cli, "record", lambda settings, result: (_ for _ in ()).throw(OSError("disque plein")))
     assert cli.main(["run", "--force"]) == cli.EXIT_OK
     assert a.calls == b.calls == 1
+
+
+# ── Supervision : heartbeat Healthchecks.io ─────────────────────────────────
+
+@pytest.fixture
+def pings(env, monkeypatch):
+    monkeypatch.setenv("HEARTBEAT_URL", "https://hc-ping.com/abc")
+    sent = []
+    monkeypatch.setattr(cli.monitoring, "ping", lambda url, status="ok", message="": sent.append((url, status, message)))
+    return sent
+
+
+def test_heartbeat_start_then_ok_after_a_good_run(pings, monkeypatch):
+    use_sites(monkeypatch, FakeSite("wikigacha", result=opened("wikigacha", n=2)))
+    assert cli.main(["run"]) == 0
+    assert [p[1] for p in pings] == ["start", "ok"] and pings[0][0] == "https://hc-ping.com/abc"
+    assert "WIKIGACHA 2 pack(s)" in pings[1][2]
+
+
+def test_heartbeat_fail_carries_the_reason(pings, monkeypatch):
+    use_sites(monkeypatch, FakeSite("wikitcg_net", error=AuthError("cookie expiré")))
+    assert cli.main(["run"]) == 2
+    assert [p[1] for p in pings] == ["start", "fail"]
+    assert "WIKITCG_NET" in pings[1][2] and "cookie expiré" in pings[1][2]
+
+
+def test_heartbeat_ok_when_nothing_is_due(pings, monkeypatch):
+    use_sites(monkeypatch, FakeSite("wikigacha", result=opened("wikigacha", n=10)))
+    cli.main(["run"])
+    pings.clear()
+    assert cli.main(["run"]) == 0  # stock vidé : rien à faire, mais le bot est vivant
+    assert [p[1] for p in pings] == ["ok"]
+
+
+def test_no_heartbeat_for_a_dry_run(pings, monkeypatch):
+    use_sites(monkeypatch, FakeSite("wikigacha", result=opened("wikigacha")))
+    assert cli.main(["run", "--dry-run"]) == 0
+    assert pings == []
+
+
+def test_heartbeat_is_skipped_when_another_run_is_in_progress(pings, monkeypatch, env):
+    use_sites(monkeypatch, FakeSite("wikigacha", result=opened("wikigacha")))
+    lock = env / "state" / "run.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("1")
+    assert cli.main(["run"]) == 3
+    assert pings == []

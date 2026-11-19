@@ -66,6 +66,17 @@ fenêtre visible avec `HEADLESS=0`, série de wikitcg.net, pack mystère…). Po
 de Wikipedia Gacha soit visible, définissez `HEADLESS=0` : le Chrome lancé par la tâche planifiée
 apparaîtra à l'écran pendant l'annonce. En mode headless (valeur par défaut), le bot ne lance pas l'annonce.
 
+## Supervision (facultatif)
+
+Désactivée par défaut. Elle envoie des données à des services tiers : n'activez que ce que vous acceptez de partager.
+
+- **Heartbeat (Healthchecks.io)** : créez un check de période 10 min et de délai de grâce 15 min, puis mettez son URL dans `HEARTBEAT_URL`
+  (`.env`). Chaque passage envoie `start` puis `ok` (avec le nombre de packs ouverts) ou `fail` (avec la raison par site : session expirée,
+  erreur…). Si le PC est éteint ou la tâche planifiée cassée, les pings s'arrêtent et Healthchecks.io vous alerte. Un passage ignoré
+  (autre run en cours) ou une simulation (`--dry-run`) n'envoie rien.
+- **Erreurs (Sentry)** : `SENTRY_DSN` dans `.env` (le paquet `sentry-sdk` est dans `requirements.txt`). Remonte les erreurs inattendues,
+  sans données personnelles. Une session expirée n'est pas une erreur : elle passe par le heartbeat.
+
 ## Suivre ce que fait le bot
 
 Chaque passage écrit dans `.state/logs/bot.log` : début par site, stock lu, chaque pack ouvert avec ses

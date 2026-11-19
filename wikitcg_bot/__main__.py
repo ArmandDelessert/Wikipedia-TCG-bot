@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import schedule
+from . import monitoring, schedule
 from .config import Settings, load_env_file
 from .history import record
 from .locking import AlreadyRunning, run_lock
@@ -45,6 +45,12 @@ def one_line(text: object, limit: int = 160) -> str:
     return first if len(first) <= limit else first[: limit - 1] + "…"
 
 
+def heartbeat(settings: Settings, status: monitoring.Status, message: str = "") -> None:
+    """Ping Healthchecks.io (HEARTBEAT_URL) ; sans effet si l'URL est vide ou pour une simulation."""
+    if not settings.dry_run:
+        monitoring.ping(settings.get("HEARTBEAT_URL"), status, message)
+
+
 def run_site(name: str, settings: Settings) -> SiteResult:
     site = SITES[name]
     log.info("%s : début du passage%s.", site.label, " (simulation)" if settings.dry_run else "")
@@ -54,6 +60,8 @@ def run_site(name: str, settings: Settings) -> SiteResult:
     except Exception as exc:  # un site en échec ne doit pas bloquer les autres
         auth = isinstance(exc, AuthError)
         log.debug("détail de l'échec", exc_info=True)
+        if not auth:
+            monitoring.capture_exception(exc)  # une session expirée est attendue, pas un bug
         kind = "Session refusée" if auth else "Erreur"
         result = SiteResult(name, site.label, ok=False, auth_failed=auth,
                             message=f"{kind} : {one_line(exc)}")
@@ -117,6 +125,7 @@ def do_run(parser: argparse.ArgumentParser, args, settings: Settings) -> int:
         log.warning("Aucune session trouvée : placez vos exports de cookies dans %s/ "
                     "(wikitcg.net, wikigacha.com, wiki-tcg.com) ou lancez « login <site> » (surtout WikiMasters).",
                     settings.cookies_dir)
+        heartbeat(settings, "fail", "Aucune session configurée.")
         return EXIT_OK
     # Nommer des sites ou passer --force court-circuite le planning.
     gated = not (args.sites or args.force or settings.dry_run)
@@ -126,10 +135,12 @@ def do_run(parser: argparse.ArgumentParser, args, settings: Settings) -> int:
             log.info("%s : prochain passage dans %d min.", SITES[name].label,
                      round(schedule.seconds_left(settings, name) / 60))
     if not due:
+        heartbeat(settings, "ok", "Rien à faire : aucun site n'est dû.")
         return EXIT_OK
     log.info("Passage : %s.", ", ".join(SITES[n].label for n in due))
     try:
         with run_lock(settings.state_dir / "run.lock"):
+            heartbeat(settings, "start")
             results = []
             for name in due:
                 result = run_site(name, settings)
@@ -146,6 +157,11 @@ def do_run(parser: argparse.ArgumentParser, args, settings: Settings) -> int:
         log.warning("Run ignoré : %s.", exc)
         return EXIT_BUSY
     print(render_summary(results))
+    failures = [f"{r.label} : {one_line(r.message)}" for r in results if not r.ok]
+    if failures:
+        heartbeat(settings, "fail", "\n".join(failures))
+    else:
+        heartbeat(settings, "ok", ", ".join(f"{r.label} {r.opened} pack(s)" for r in results))
     if any(r.auth_failed for r in results):
         return EXIT_AUTH
     return EXIT_OK if all(r.ok for r in results) else EXIT_ERROR
@@ -192,6 +208,9 @@ def _main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env(env)
     setup_logging(settings)
     settings.state_dir.mkdir(parents=True, exist_ok=True)
+    if args.command == "run":
+        monitoring.init_sentry(settings.get("SENTRY_DSN"), environment=settings.get("SENTRY_ENVIRONMENT"),
+                               service="wikitcg-bot")
     if args.command == "login":
         return login(settings, SITES[args.site])
     if args.command == "status":
@@ -211,8 +230,11 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001
+        # Un log CRITICAL avec sa trace est aussi remonté à Sentry (s'il est configuré).
         log.critical("Erreur inattendue : %s", one_line(exc), exc_info=True)
         return EXIT_ERROR
+    finally:
+        monitoring.flush()
 
 
 if __name__ == "__main__":
