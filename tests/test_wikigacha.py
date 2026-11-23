@@ -374,7 +374,9 @@ def test_opens_packs_through_the_ui_and_checks_the_cloud(fake_site, make_setting
 
 
 @requires_browser
-def test_reuses_the_backup_of_the_day_and_stops_on_empty_stock(fake_site, make_settings):
+def test_reuses_the_backup_of_the_day_and_stops_on_empty_stock(fake_site, make_settings, monkeypatch):
+    # Le faux site ne crédite rien après le clic de recharge : on n'attend pas les 180 s réelles.
+    monkeypatch.setattr(w, "AD_WAIT_S", 2)
     settings = make_settings()
     settings.max_packs = 10
     first = WikiGacha().run(settings)
@@ -382,7 +384,8 @@ def test_reuses_the_backup_of_the_day_and_stops_on_empty_stock(fake_site, make_s
     assert len(backups(settings)) == 1 and fake_site.full_reads == 2  # import du client + sauvegarde
     second = WikiGacha().run(settings)  # même profil : la base locale persiste, rien à ouvrir
     assert second.opened == 0 and second.packs_before == 0 and "Plus de pack" in second.message
-    assert "HEADLESS=0" in second.message and "ad" not in fake_site.decoys
+    # Depuis le commit 3708006, le bouton de recharge est cliqué même en headless : sans crédit, le passage le dit.
+    assert "Aucun pack crédité" in second.message and "ad" in fake_site.decoys
     assert len(backups(settings)) == 1 and fake_site.full_reads == 3  # seul le client a relu le cloud : une sauvegarde par jour
 
 
